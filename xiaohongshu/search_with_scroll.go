@@ -113,8 +113,8 @@ func (s *SearchWithScrollAction) scrollAndCollectFeeds(page *rod.Page, limit int
 			logrus.Warnf("滚动失败: %v", err)
 		}
 
-		// 拟人化延迟
-		delay := time.Duration(500+rand.Intn(1000)) * time.Millisecond
+		// 拟人化延迟：1-4秒随机间隔，防止被检测
+		delay := time.Duration(1000+rand.Intn(3000)) * time.Millisecond
 		logrus.Debugf("等待 %.2f 秒后继续...", delay.Seconds())
 		time.Sleep(delay)
 	}
@@ -162,7 +162,9 @@ func scrollSearchPage(page *rod.Page) error {
 		if err := lastItem.ScrollIntoView(); err != nil {
 			logrus.Warnf("滚动到最后一个文章失败: %v", err)
 		}
-		time.Sleep(300 * time.Millisecond)
+		// 增加随机延迟：300-800ms
+		delay := time.Duration(300+rand.Intn(500)) * time.Millisecond
+		time.Sleep(delay)
 	}
 
 	// 继续向下滚动一屏
@@ -174,7 +176,9 @@ func scrollSearchPage(page *rod.Page) error {
 		return fmt.Errorf("滚动失败: %w", err)
 	}
 
-	time.Sleep(500 * time.Millisecond)
+	// 增加随机延迟：500-1500ms
+	delay := time.Duration(500+rand.Intn(1000)) * time.Millisecond
+	time.Sleep(delay)
 	return nil
 }
 
