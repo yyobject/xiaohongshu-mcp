@@ -592,3 +592,55 @@ func (s *XiaohongshuService) ExtractTopics(ctx context.Context, keyword string, 
 
 	return response, nil
 }
+
+// SearchFeedsWithLimitRequest 滚动搜索请求
+type SearchFeedsWithLimitRequest struct {
+	Keyword string                   `json:"keyword" binding:"required"`
+	Limit   int                      `json:"limit,omitempty"`
+	Filters xiaohongshu.FilterOption `json:"filters,omitempty"`
+}
+
+// SearchFeedsWithLimitResponse 滚动搜索响应
+type SearchFeedsWithLimitResponse struct {
+	Feeds []xiaohongshu.Feed `json:"feeds"`
+	Total int                `json:"total"`
+}
+
+// SearchFeedsWithLimit 搜索并滚动加载指定数量的文章
+func (s *XiaohongshuService) SearchFeedsWithLimit(ctx context.Context, keyword string, limit int, filters xiaohongshu.FilterOption) (*SearchFeedsWithLimitResponse, error) {
+	// 参数校验
+	if limit <= 0 {
+		limit = 20 // 默认值
+	}
+
+	b := newBrowser()
+	defer b.Close()
+
+	page := b.NewPage()
+	defer page.Close()
+
+	// 创建滚动搜索action
+	searchAction := xiaohongshu.NewSearchWithScrollAction(page)
+
+	// 执行搜索
+	var feeds []xiaohongshu.Feed
+	var err error
+
+	// 如果有筛选条件，传递给搜索函数
+	if filters != (xiaohongshu.FilterOption{}) {
+		feeds, err = searchAction.SearchWithLimit(ctx, keyword, limit, filters)
+	} else {
+		feeds, err = searchAction.SearchWithLimit(ctx, keyword, limit)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SearchFeedsWithLimitResponse{
+		Feeds: feeds,
+		Total: len(feeds),
+	}
+
+	return response, nil
+}

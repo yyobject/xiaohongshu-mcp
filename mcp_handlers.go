@@ -760,3 +760,87 @@ func (s *AppServer) handleExtractTopics(ctx context.Context, args map[string]int
 		}},
 	}
 }
+
+// handleSearchFeedsWithLimit 处理滚动搜索指定数量的文章
+func (s *AppServer) handleSearchFeedsWithLimit(ctx context.Context, args map[string]interface{}) *MCPToolResult {
+	logrus.Info("MCP: 滚动搜索文章")
+
+	// 解析参数
+	keyword, ok := args["keyword"].(string)
+	if !ok || keyword == "" {
+		return &MCPToolResult{
+			Content: []MCPContent{{
+				Type: "text",
+				Text: "搜索失败: 缺少keyword参数",
+			}},
+			IsError: true,
+		}
+	}
+
+	limit := 20 // 默认20篇
+	if limitValue, ok := args["limit"]; ok {
+		switch v := limitValue.(type) {
+		case float64:
+			limit = int(v)
+		case int:
+			limit = v
+		case string:
+			if parsed, err := strconv.Atoi(v); err == nil {
+				limit = parsed
+			}
+		}
+	}
+
+	// 解析筛选条件（可选）
+	var filters xiaohongshu.FilterOption
+	if filtersValue, ok := args["filters"].(map[string]interface{}); ok {
+		if sortBy, ok := filtersValue["sort_by"].(string); ok {
+			filters.SortBy = sortBy
+		}
+		if noteType, ok := filtersValue["note_type"].(string); ok {
+			filters.NoteType = noteType
+		}
+		if publishTime, ok := filtersValue["publish_time"].(string); ok {
+			filters.PublishTime = publishTime
+		}
+		if searchScope, ok := filtersValue["search_scope"].(string); ok {
+			filters.SearchScope = searchScope
+		}
+		if location, ok := filtersValue["location"].(string); ok {
+			filters.Location = location
+		}
+	}
+
+	logrus.Infof("MCP: 滚动搜索 - 关键词: %s, 数量: %d", keyword, limit)
+
+	// 执行滚动搜索
+	result, err := s.xiaohongshuService.SearchFeedsWithLimit(ctx, keyword, limit, filters)
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{
+				Type: "text",
+				Text: "滚动搜索失败: " + err.Error(),
+			}},
+			IsError: true,
+		}
+	}
+
+	// 格式化输出
+	jsonData, err := json.MarshalIndent(result, "", "  ")
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{
+				Type: "text",
+				Text: fmt.Sprintf("搜索成功，但序列化失败: %v", err),
+			}},
+			IsError: true,
+		}
+	}
+
+	return &MCPToolResult{
+		Content: []MCPContent{{
+			Type: "text",
+			Text: string(jsonData),
+		}},
+	}
+}

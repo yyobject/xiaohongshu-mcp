@@ -99,6 +99,19 @@ type ExtractTopicsArgs struct {
 	Limit   int    `json:"limit,omitempty" jsonschema:"限制处理的卡片数量，默认为10"`
 }
 
+// SearchFeedsWithLimitArgs 滚动搜索文章参数
+type SearchFeedsWithLimitArgs struct {
+	Keyword string `json:"keyword" jsonschema:"搜索关键词"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"需要获取的文章数量，默认为20"`
+	Filters struct {
+		SortBy      string `json:"sort_by,omitempty" jsonschema:"排序依据: 综合|最新|最多点赞|最多评论|最多收藏,默认为'综合'"`
+		NoteType    string `json:"note_type,omitempty" jsonschema:"笔记类型: 不限|视频|图文,默认为'不限'"`
+		PublishTime string `json:"publish_time,omitempty" jsonschema:"发布时间: 不限|一天内|一周内|半年内,默认为'不限'"`
+		SearchScope string `json:"search_scope,omitempty" jsonschema:"搜索范围: 不限|已看过|未看过|已关注,默认为'不限'"`
+		Location    string `json:"location,omitempty" jsonschema:"位置距离: 不限|同城|附近,默认为'不限'"`
+	} `json:"filters,omitempty" jsonschema:"筛选条件"`
+}
+
 // InitMCPServer 初始化 MCP Server
 func InitMCPServer(appServer *AppServer) *mcp.Server {
 	// 创建 MCP Server
@@ -455,7 +468,38 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 		}),
 	)
 
-	logrus.Infof("Registered %d MCP tools", 14)
+	// 工具 15: 滚动搜索指定数量的文章
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "search_feeds_with_limit",
+			Description: "搜索关键词并滚动加载指定数量的文章。支持获取大量文章（如Top 50），包含完整的点赞、评论、收藏数据。支持筛选条件：排序、笔记类型、发布时间等",
+			Annotations: &mcp.ToolAnnotations{
+				Title:        "Search Feeds With Limit",
+				ReadOnlyHint: true,
+			},
+		},
+		withPanicRecovery("search_feeds_with_limit", func(ctx context.Context, req *mcp.CallToolRequest, args SearchFeedsWithLimitArgs) (*mcp.CallToolResult, any, error) {
+			argsMap := map[string]interface{}{
+				"keyword": args.Keyword,
+				"limit":   args.Limit,
+			}
+			// 转换筛选条件
+			if args.Filters.SortBy != "" || args.Filters.NoteType != "" || args.Filters.PublishTime != "" ||
+				args.Filters.SearchScope != "" || args.Filters.Location != "" {
+				argsMap["filters"] = map[string]interface{}{
+					"sort_by":      args.Filters.SortBy,
+					"note_type":    args.Filters.NoteType,
+					"publish_time": args.Filters.PublishTime,
+					"search_scope": args.Filters.SearchScope,
+					"location":     args.Filters.Location,
+				}
+			}
+			result := appServer.handleSearchFeedsWithLimit(ctx, argsMap)
+			return convertToMCPResult(result), nil, nil
+		}),
+	)
+
+	logrus.Infof("Registered %d MCP tools", 15)
 }
 
 // convertToMCPResult 将自定义的 MCPToolResult 转换为官方 SDK 的格式

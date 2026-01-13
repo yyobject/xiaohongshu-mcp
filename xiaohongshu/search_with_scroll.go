@@ -1,0 +1,249 @@
+package xiaohongshu
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"time"
+
+	"github.com/go-rod/rod"
+	"github.com/sirupsen/logrus"
+)
+
+// SearchWithScrollAction 支持滚动加载的搜索操作
+type SearchWithScrollAction struct {
+	page *rod.Page
+}
+
+// NewSearchWithScrollAction 创建支持滚动的搜索操作实例
+func NewSearchWithScrollAction(page *rod.Page) *SearchWithScrollAction {
+	pp := page.Timeout(60 * time.Second)
+	return &SearchWithScrollAction{page: pp}
+}
+
+// SearchWithLimit 搜索并滚动加载指定数量的文章
+// keyword: 搜索关键词
+// limit: 需要获取的文章数量
+// filters: 筛选条件（可选）
+func (s *SearchWithScrollAction) SearchWithLimit(ctx context.Context, keyword string, limit int, filters ...FilterOption) ([]Feed, error) {
+	logrus.Infof("开始搜索: keyword=%s, limit=%d", keyword, limit)
+
+	page := s.page.Context(ctx)
+
+	// 1. 导航到搜索页面
+	searchURL := makeSearchURL(keyword)
+	page.MustNavigate(searchURL)
+	page.MustWaitStable()
+	page.MustWait(`() => window.__INITIAL_STATE__ !== undefined`)
+
+	// 2. 应用筛选条件（如果有）
+	if len(filters) > 0 {
+		if err := applyFilters(page, filters); err != nil {
+			return nil, fmt.Errorf("应用筛选条件失败: %w", err)
+		}
+	}
+
+	// 3. 滚动加载文章直到达到指定数量
+	feeds, err := s.scrollAndCollectFeeds(page, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	logrus.Infof("搜索完成，共获取 %d 篇文章", len(feeds))
+	return feeds, nil
+}
+
+// scrollAndCollectFeeds 滚动页面并收集文章
+func (s *SearchWithScrollAction) scrollAndCollectFeeds(page *rod.Page, limit int) ([]Feed, error) {
+	var allFeeds []Feed
+	lastFeedCount := 0
+	stagnantChecks := 0
+	maxAttempts := 50 // 最多尝试50次
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		// 获取当前页面的所有文章
+		currentFeeds, err := extractFeedsFromPage(page)
+		if err != nil {
+			logrus.Warnf("提取文章失败: %v", err)
+			continue
+		}
+
+		currentCount := len(currentFeeds)
+		logrus.Infof("当前文章数: %d/%d (目标: %d)", currentCount, lastFeedCount, limit)
+
+		// 检查是否已达到目标数量
+		if currentCount >= limit {
+			logrus.Infof("✓ 已达到目标数量: %d", limit)
+			allFeeds = currentFeeds[:limit]
+			break
+		}
+
+		// 检查文章数是否增加
+		if currentCount > lastFeedCount {
+			logrus.Infof("✓ 文章数增加: %d -> %d", lastFeedCount, currentCount)
+			allFeeds = currentFeeds
+			lastFeedCount = currentCount
+			stagnantChecks = 0
+		} else {
+			stagnantChecks++
+			if stagnantChecks%5 == 0 {
+				logrus.Infof("文章数停滞 %d 次", stagnantChecks)
+			}
+		}
+
+		// 停滞检测：如果连续10次没有新内容，可能已加载完所有文章
+		if stagnantChecks >= 10 {
+			logrus.Info("文章数量停滞超过10次，可能已加载完所有文章")
+			break
+		}
+
+		// 检查是否到达底部
+		isAtBottom, err := checkSearchBottom(page)
+		if err != nil {
+			logrus.Warnf("检查底部失败: %v", err)
+		}
+		if isAtBottom {
+			logrus.Info("已到达搜索结果底部")
+			break
+		}
+
+		// 滚动页面
+		if err := scrollSearchPage(page); err != nil {
+			logrus.Warnf("滚动失败: %v", err)
+		}
+
+		// 拟人化延迟
+		delay := time.Duration(500+rand.Intn(1000)) * time.Millisecond
+		logrus.Debugf("等待 %.2f 秒后继续...", delay.Seconds())
+		time.Sleep(delay)
+	}
+
+	if len(allFeeds) == 0 {
+		return nil, fmt.Errorf("未找到任何文章")
+	}
+
+	return allFeeds, nil
+}
+
+// extractFeedsFromPage 从页面提取当前所有文章
+func extractFeedsFromPage(page *rod.Page) ([]Feed, error) {
+	result := page.MustEval(`() => {
+		if (window.__INITIAL_STATE__ &&
+		    window.__INITIAL_STATE__.search &&
+		    window.__INITIAL_STATE__.search.feeds) {
+			const feeds = window.__INITIAL_STATE__.search.feeds;
+			const feedsData = feeds.value !== undefined ? feeds.value : feeds._value;
+			if (feedsData) {
+				return JSON.stringify(feedsData);
+			}
+		}
+		return "";
+	}`).String()
+
+	if result == "" {
+		return nil, fmt.Errorf("无法获取文章数据")
+	}
+
+	var feeds []Feed
+	if err := json.Unmarshal([]byte(result), &feeds); err != nil {
+		return nil, fmt.Errorf("解析文章数据失败: %w", err)
+	}
+
+	return feeds, nil
+}
+
+// scrollSearchPage 滚动搜索页面
+func scrollSearchPage(page *rod.Page) error {
+	// 先尝试滚动到最后一个文章卡片
+	elements, err := page.Timeout(2 * time.Second).Elements("section.note-item")
+	if err == nil && len(elements) > 0 {
+		lastItem := elements[len(elements)-1]
+		if err := lastItem.ScrollIntoView(); err != nil {
+			logrus.Warnf("滚动到最后一个文章失败: %v", err)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+
+	// 继续向下滚动一屏
+	_, err = page.Eval(`() => {
+		window.scrollBy(0, window.innerHeight * 0.8);
+		return true;
+	}`)
+	if err != nil {
+		return fmt.Errorf("滚动失败: %w", err)
+	}
+
+	time.Sleep(500 * time.Millisecond)
+	return nil
+}
+
+// checkSearchBottom 检查是否到达搜索结果底部
+func checkSearchBottom(page *rod.Page) (bool, error) {
+	// 检查是否有"没有更多了"或类似的提示
+	result, err := page.Timeout(2 * time.Second).Eval(`() => {
+		// 检查是否有底部提示
+		const endTexts = ['没有更多了', '已经到底了', '暂无更多'];
+		const bodyText = document.body.innerText;
+		for (const text of endTexts) {
+			if (bodyText.includes(text)) {
+				return true;
+			}
+		}
+
+		// 检查滚动位置
+		const scrollHeight = document.documentElement.scrollHeight;
+		const scrollTop = document.documentElement.scrollTop || document.body.scrollTop;
+		const clientHeight = document.documentElement.clientHeight;
+
+		// 如果已滚动到底部（留一点误差）
+		return scrollHeight - scrollTop - clientHeight < 100;
+	}`)
+
+	if err != nil {
+		return false, err
+	}
+
+	return result.Value.Bool(), nil
+}
+
+// applyFilters 应用筛选条件
+func applyFilters(page *rod.Page, filters []FilterOption) error {
+	// 将所有 FilterOption 转换为内部筛选选项
+	var allInternalFilters []internalFilterOption
+	for _, filter := range filters {
+		internalFilters, err := convertToInternalFilters(filter)
+		if err != nil {
+			return fmt.Errorf("筛选选项转换失败: %w", err)
+		}
+		allInternalFilters = append(allInternalFilters, internalFilters...)
+	}
+
+	// 验证所有内部筛选选项
+	for _, filter := range allInternalFilters {
+		if err := validateInternalFilterOption(filter); err != nil {
+			return fmt.Errorf("筛选选项验证失败: %w", err)
+		}
+	}
+
+	// 悬停在筛选按钮上
+	filterButton := page.MustElement(`div.filter`)
+	filterButton.MustHover()
+
+	// 等待筛选面板出现
+	page.MustWait(`() => document.querySelector('div.filter-panel') !== null`)
+
+	// 应用所有筛选条件
+	for _, filter := range allInternalFilters {
+		selector := fmt.Sprintf(`div.filter-panel div.filters:nth-child(%d) div.tags:nth-child(%d)`,
+			filter.FiltersIndex, filter.TagsIndex)
+		option := page.MustElement(selector)
+		option.MustClick()
+	}
+
+	// 等待页面更新
+	page.MustWaitStable()
+	page.MustWait(`() => window.__INITIAL_STATE__ !== undefined`)
+
+	return nil
+}
