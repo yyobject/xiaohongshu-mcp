@@ -14,10 +14,16 @@ import (
 // 正则表达式预编译，提高性能
 var topicRegex = regexp.MustCompile(`#([^#\[\]]+)\[话题\]#`)
 
+// TopicItem 话题项
+type TopicItem struct {
+	Topic string `json:"topic"` // 话题名称
+	// 后续可扩展字段，如：Count, Weight, Category 等
+}
+
 // TopicExtractionResult 话题提取结果
 type TopicExtractionResult struct {
-	Topics []string `json:"topics"` // 提取的话题列表
-	Total  int      `json:"total"`  // 话题总数
+	Topics []TopicItem `json:"topics"` // 提取的话题列表
+	Total  int         `json:"total"`  // 话题总数
 }
 
 // ExtractTopicsAction 话题提取操作
@@ -49,7 +55,7 @@ func (e *ExtractTopicsAction) ExtractTopics(ctx context.Context, keyword string,
 	if len(feeds) == 0 {
 		logrus.Info("搜索结果为空")
 		return &TopicExtractionResult{
-			Topics: []string{},
+			Topics: []TopicItem{},
 			Total:  0,
 		}, nil
 	}
@@ -91,9 +97,9 @@ func (e *ExtractTopicsAction) ExtractTopics(ctx context.Context, keyword string,
 	}
 
 	// 3. 转换为列表
-	topics := make([]string, 0, len(topicSet))
+	topics := make([]TopicItem, 0, len(topicSet))
 	for topic := range topicSet {
-		topics = append(topics, topic)
+		topics = append(topics, TopicItem{Topic: topic})
 	}
 
 	logrus.Infof("提取完成，共提取到 %d 个唯一话题", len(topics))

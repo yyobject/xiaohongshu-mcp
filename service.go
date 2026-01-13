@@ -541,10 +541,16 @@ type ExtractTopicsRequest struct {
 	Limit   int    `json:"limit,omitempty"`
 }
 
+// TopicItem 话题项
+type TopicItem struct {
+	Topic string `json:"topic"` // 话题名称
+	// 后续可扩展字段，如：Count, Weight, Category 等
+}
+
 // ExtractTopicsResponse 提取话题响应
 type ExtractTopicsResponse struct {
-	Topics []string `json:"topics"`
-	Total  int      `json:"total"`
+	Topics []TopicItem `json:"topics"`
+	Total  int         `json:"total"`
 }
 
 // ExtractTopics 从搜索结果中提取话题
@@ -573,8 +579,14 @@ func (s *XiaohongshuService) ExtractTopics(ctx context.Context, keyword string, 
 		return nil, err
 	}
 
+	// 转换话题列表
+	topics := make([]TopicItem, len(result.Topics))
+	for i, t := range result.Topics {
+		topics[i] = TopicItem{Topic: t.Topic}
+	}
+
 	response := &ExtractTopicsResponse{
-		Topics: result.Topics,
+		Topics: topics,
 		Total:  result.Total,
 	}
 
