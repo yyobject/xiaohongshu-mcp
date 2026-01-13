@@ -696,3 +696,67 @@ func (s *AppServer) handleReplyComment(ctx context.Context, args map[string]inte
 		}},
 	}
 }
+
+// handleExtractTopics 处理提取话题
+func (s *AppServer) handleExtractTopics(ctx context.Context, args map[string]interface{}) *MCPToolResult {
+	logrus.Info("MCP: 提取话题")
+
+	// 解析参数
+	keyword, ok := args["keyword"].(string)
+	if !ok || keyword == "" {
+		return &MCPToolResult{
+			Content: []MCPContent{{
+				Type: "text",
+				Text: "提取话题失败: 缺少keyword参数",
+			}},
+			IsError: true,
+		}
+	}
+
+	limit := 10 // 默认限制10个
+	if limitValue, ok := args["limit"]; ok {
+		switch v := limitValue.(type) {
+		case float64:
+			limit = int(v)
+		case int:
+			limit = v
+		case string:
+			if parsed, err := strconv.Atoi(v); err == nil {
+				limit = parsed
+			}
+		}
+	}
+
+	logrus.Infof("MCP: 提取话题 - 关键词: %s, 限制: %d", keyword, limit)
+
+	// 提取话题
+	result, err := s.xiaohongshuService.ExtractTopics(ctx, keyword, limit)
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{
+				Type: "text",
+				Text: "提取话题失败: " + err.Error(),
+			}},
+			IsError: true,
+		}
+	}
+
+	// 格式化输出
+	jsonData, err := json.MarshalIndent(result, "", "  ")
+	if err != nil {
+		return &MCPToolResult{
+			Content: []MCPContent{{
+				Type: "text",
+				Text: fmt.Sprintf("提取话题成功，但序列化失败: %v", err),
+			}},
+			IsError: true,
+		}
+	}
+
+	return &MCPToolResult{
+		Content: []MCPContent{{
+			Type: "text",
+			Text: string(jsonData),
+		}},
+	}
+}

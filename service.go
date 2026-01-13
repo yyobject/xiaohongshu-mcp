@@ -534,3 +534,44 @@ func (s *XiaohongshuService) GetMyProfile(ctx context.Context) (*UserProfileResp
 
 	return response, nil
 }
+
+// ExtractTopicsRequest 提取话题请求
+type ExtractTopicsRequest struct {
+	Keyword string `json:"keyword" binding:"required"`
+	Limit   int    `json:"limit,omitempty"`
+}
+
+// ExtractTopicsResponse 提取话题响应
+type ExtractTopicsResponse struct {
+	Topics []string `json:"topics"`
+	Total  int      `json:"total"`
+}
+
+// ExtractTopics 从搜索结果中提取话题
+func (s *XiaohongshuService) ExtractTopics(ctx context.Context, keyword string, limit int) (*ExtractTopicsResponse, error) {
+	b := newBrowser()
+	defer b.Close()
+
+	page := b.NewPage()
+	defer page.Close()
+
+	// 创建搜索和详情action
+	searchAction := xiaohongshu.NewSearchAction(page)
+	feedDetailAction := xiaohongshu.NewFeedDetailAction(page)
+
+	// 创建话题提取action
+	extractAction := xiaohongshu.NewExtractTopicsAction(searchAction, feedDetailAction)
+
+	// 提取话题
+	result, err := extractAction.ExtractTopics(ctx, keyword, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ExtractTopicsResponse{
+		Topics: result.Topics,
+		Total:  result.Total,
+	}
+
+	return response, nil
+}

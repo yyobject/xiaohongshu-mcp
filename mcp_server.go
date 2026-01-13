@@ -93,6 +93,12 @@ type FavoriteFeedArgs struct {
 	Unfavorite bool   `json:"unfavorite,omitempty" jsonschema:"是否取消收藏，true为取消收藏，false或未设置则为收藏"`
 }
 
+// ExtractTopicsArgs 提取话题参数
+type ExtractTopicsArgs struct {
+	Keyword string `json:"keyword" jsonschema:"搜索关键词"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"限制处理的卡片数量，默认为10"`
+}
+
 // InitMCPServer 初始化 MCP Server
 func InitMCPServer(appServer *AppServer) *mcp.Server {
 	// 创建 MCP Server
@@ -429,7 +435,27 @@ func registerTools(server *mcp.Server, appServer *AppServer) {
 		}),
 	)
 
-	logrus.Infof("Registered %d MCP tools", 13)
+	// 工具 14: 提取话题
+	mcp.AddTool(server,
+		&mcp.Tool{
+			Name:        "extract_topics",
+			Description: "从搜索结果中提取话题标签。输入关键词和限制数量，遍历搜索结果获取笔记详情，从desc中提取#话题[话题]#格式的话题标签，返回所有唯一话题列表",
+			Annotations: &mcp.ToolAnnotations{
+				Title:        "Extract Topics",
+				ReadOnlyHint: true,
+			},
+		},
+		withPanicRecovery("extract_topics", func(ctx context.Context, req *mcp.CallToolRequest, args ExtractTopicsArgs) (*mcp.CallToolResult, any, error) {
+			argsMap := map[string]interface{}{
+				"keyword": args.Keyword,
+				"limit":   args.Limit,
+			}
+			result := appServer.handleExtractTopics(ctx, argsMap)
+			return convertToMCPResult(result), nil, nil
+		}),
+	)
+
+	logrus.Infof("Registered %d MCP tools", 14)
 }
 
 // convertToMCPResult 将自定义的 MCPToolResult 转换为官方 SDK 的格式
