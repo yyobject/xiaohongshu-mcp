@@ -3,11 +3,16 @@ package xiaohongshu
 import (
 	"context"
 	"fmt"
+	"math/rand"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/sirupsen/logrus"
 )
+
+// 正则表达式预编译，提高性能
+var topicRegex = regexp.MustCompile(`#([^#\[\]]+)\[话题\]#`)
 
 // TopicExtractionResult 话题提取结果
 type TopicExtractionResult struct {
@@ -76,6 +81,13 @@ func (e *ExtractTopicsAction) ExtractTopics(ctx context.Context, keyword string,
 		}
 
 		logrus.Infof("从卡片 %s 提取到 %d 个话题", feed.ID, len(topics))
+
+		// 拟人化延迟：不是最后一个卡片时添加随机延迟
+		if i < len(feeds)-1 {
+			delay := time.Duration(1000+rand.Intn(3000)) * time.Millisecond // 1-4秒随机延迟
+			logrus.Infof("等待 %.2f 秒后继续...", delay.Seconds())
+			time.Sleep(delay)
+		}
 	}
 
 	// 3. 转换为列表
@@ -94,10 +106,10 @@ func (e *ExtractTopicsAction) ExtractTopics(ctx context.Context, keyword string,
 
 // extractTopicsFromDesc 从描述文本中提取话题
 // 格式: #话题名[话题]#
+// 示例: "今天天气不错 #周末出游[话题]# #美食探店[话题]#" -> ["周末出游", "美食探店"]
 func extractTopicsFromDesc(desc string) []string {
-	// 正则匹配 #xxx[话题]# 格式
-	re := regexp.MustCompile(`#([^#\[\]]+)\[话题\]#`)
-	matches := re.FindAllStringSubmatch(desc, -1)
+	// 使用预编译的正则匹配 #xxx[话题]# 格式
+	matches := topicRegex.FindAllStringSubmatch(desc, -1)
 
 	topics := make([]string, 0, len(matches))
 	for _, match := range matches {

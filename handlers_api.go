@@ -293,3 +293,27 @@ func (s *AppServer) myProfileHandler(c *gin.Context) {
 	c.Set("account", "ai-report")
 	respondSuccess(c, map[string]any{"data": result}, "获取我的主页成功")
 }
+
+// extractTopicsHandler 提取话题
+func (s *AppServer) extractTopicsHandler(c *gin.Context) {
+	var req struct {
+		Keyword string `json:"keyword" binding:"required"`
+		Limit   int    `json:"limit,omitempty"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondError(c, http.StatusBadRequest, "INVALID_REQUEST",
+			"请求参数错误", err.Error())
+		return
+	}
+
+	// 提取话题
+	result, err := s.xiaohongshuService.ExtractTopics(c.Request.Context(), req.Keyword, req.Limit)
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "EXTRACT_TOPICS_FAILED",
+			"提取话题失败", err.Error())
+		return
+	}
+
+	c.Set("account", "ai-report")
+	respondSuccess(c, result, "提取话题成功")
+}

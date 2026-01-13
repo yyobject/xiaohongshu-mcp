@@ -549,6 +549,11 @@ type ExtractTopicsResponse struct {
 
 // ExtractTopics 从搜索结果中提取话题
 func (s *XiaohongshuService) ExtractTopics(ctx context.Context, keyword string, limit int) (*ExtractTopicsResponse, error) {
+	// 参数校验
+	if limit <= 0 {
+		limit = 10 // 默认值
+	}
+
 	b := newBrowser()
 	defer b.Close()
 
