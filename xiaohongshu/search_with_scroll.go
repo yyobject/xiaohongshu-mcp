@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/proto"
 	"github.com/sirupsen/logrus"
 )
 
@@ -29,13 +30,35 @@ func NewSearchWithScrollAction(page *rod.Page) *SearchWithScrollAction {
 func (s *SearchWithScrollAction) SearchWithLimit(ctx context.Context, keyword string, limit int, filters ...FilterOption) ([]Feed, error) {
 	logrus.Infof("开始搜索: keyword=%s, limit=%d", keyword, limit)
 
-	page := s.page.Context(ctx)
+	// 创建带总超时的 context，最多执行 1 分钟
+	timeoutCtx, cancel := context.WithTimeout(context.Background(), 1*time.Minute)
+	defer cancel()
+
+	page := s.page.Context(timeoutCtx)
 
 	// 1. 导航到搜索页面
 	searchURL := makeSearchURL(keyword)
-	page.MustNavigate(searchURL)
-	page.MustWaitStable()
-	page.MustWait(`() => window.__INITIAL_STATE__ !== undefined`)
+	if err := page.Navigate(searchURL); err != nil {
+		return nil, fmt.Errorf("导航到搜索页面失败: %w", err)
+	}
+	if err := page.WaitStable(3 * time.Second); err != nil {
+		return nil, fmt.Errorf("等待页面稳定失败: %w", err)
+	}
+
+	// 等待页面数据加载，最多等待 10 秒
+	waitStart := time.Now()
+	for time.Since(waitStart) < 10*time.Second {
+		result, err := page.Eval(`() => window.__INITIAL_STATE__ !== undefined`)
+		if err == nil && result.Value.Bool() {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	// 再次检查是否成功
+	result, err := page.Eval(`() => window.__INITIAL_STATE__ !== undefined`)
+	if err != nil || !result.Value.Bool() {
+		return nil, fmt.Errorf("页面数据加载超时")
+	}
 
 	// 2. 应用筛选条件（如果有）
 	if len(filters) > 0 {
@@ -45,7 +68,7 @@ func (s *SearchWithScrollAction) SearchWithLimit(ctx context.Context, keyword st
 	}
 
 	// 3. 滚动加载文章直到达到指定数量
-	feeds, err := s.scrollAndCollectFeeds(page, limit)
+	feeds, err := s.scrollAndCollectFeeds(timeoutCtx, page, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -55,13 +78,23 @@ func (s *SearchWithScrollAction) SearchWithLimit(ctx context.Context, keyword st
 }
 
 // scrollAndCollectFeeds 滚动页面并收集文章
-func (s *SearchWithScrollAction) scrollAndCollectFeeds(page *rod.Page, limit int) ([]Feed, error) {
+func (s *SearchWithScrollAction) scrollAndCollectFeeds(ctx context.Context, page *rod.Page, limit int) ([]Feed, error) {
 	var allFeeds []Feed
 	lastFeedCount := 0
 	stagnantChecks := 0
-	maxAttempts := 50 // 最多尝试50次
+	maxAttempts := 30 // 减少到最多 30 次尝试
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		// 检查 context 是否已超时或取消
+		select {
+		case <-ctx.Done():
+			if len(allFeeds) > 0 {
+				logrus.Warnf("操作超时，返回已获取的 %d 篇文章", len(allFeeds))
+				return allFeeds, nil
+			}
+			return nil, fmt.Errorf("操作超时: %w", ctx.Err())
+		default:
+		}
 		// 获取当前页面的所有文章
 		currentFeeds, err := extractFeedsFromPage(page)
 		if err != nil {
@@ -92,9 +125,9 @@ func (s *SearchWithScrollAction) scrollAndCollectFeeds(page *rod.Page, limit int
 			}
 		}
 
-		// 停滞检测：如果连续10次没有新内容，可能已加载完所有文章
-		if stagnantChecks >= 10 {
-			logrus.Info("文章数量停滞超过10次，可能已加载完所有文章")
+		// 停滞检测：如果连续 5 次没有新内容，提前退出
+		if stagnantChecks >= 5 {
+			logrus.Info("文章数量停滞超过 5 次，可能已加载完所有文章")
 			break
 		}
 
@@ -113,10 +146,20 @@ func (s *SearchWithScrollAction) scrollAndCollectFeeds(page *rod.Page, limit int
 			logrus.Warnf("滚动失败: %v", err)
 		}
 
-		// 拟人化延迟：1-4秒随机间隔，防止被检测
-		delay := time.Duration(1000+rand.Intn(3000)) * time.Millisecond
+		// 缩短延迟时间：1-2秒随机间隔
+		delay := time.Duration(1000+rand.Intn(1000)) * time.Millisecond
 		logrus.Debugf("等待 %.2f 秒后继续...", delay.Seconds())
-		time.Sleep(delay)
+
+		// 使用可中断的 sleep
+		select {
+		case <-ctx.Done():
+			if len(allFeeds) > 0 {
+				logrus.Warnf("操作超时，返回已获取的 %d 篇文章", len(allFeeds))
+				return allFeeds, nil
+			}
+			return nil, fmt.Errorf("操作超时: %w", ctx.Err())
+		case <-time.After(delay):
+		}
 	}
 
 	if len(allFeeds) == 0 {
@@ -235,24 +278,52 @@ func applyFilters(page *rod.Page, filters []FilterOption) error {
 		}
 	}
 
-	// 悬停在筛选按钮上
-	filterButton := page.MustElement(`div.filter`)
-	filterButton.MustHover()
+	// 查找并悬停在筛选按钮上
+	filterButton, err := page.Timeout(5 * time.Second).Element(`div.filter`)
+	if err != nil {
+		return fmt.Errorf("找不到筛选按钮: %w", err)
+	}
+	if err := filterButton.Hover(); err != nil {
+		return fmt.Errorf("悬停筛选按钮失败: %w", err)
+	}
 
-	// 等待筛选面板出现
-	page.MustWait(`() => document.querySelector('div.filter-panel') !== null`)
+	// 等待筛选面板出现，最多等待 5 秒
+	waitStart := time.Now()
+	for time.Since(waitStart) < 5*time.Second {
+		result, err := page.Eval(`() => document.querySelector('div.filter-panel') !== null`)
+		if err == nil && result.Value.Bool() {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 
 	// 应用所有筛选条件
 	for _, filter := range allInternalFilters {
 		selector := fmt.Sprintf(`div.filter-panel div.filters:nth-child(%d) div.tags:nth-child(%d)`,
 			filter.FiltersIndex, filter.TagsIndex)
-		option := page.MustElement(selector)
-		option.MustClick()
+		option, err := page.Timeout(3 * time.Second).Element(selector)
+		if err != nil {
+			return fmt.Errorf("找不到筛选选项 %s: %w", selector, err)
+		}
+		if err := option.Click(proto.InputMouseButtonLeft, 1); err != nil {
+			return fmt.Errorf("点击筛选选项失败: %w", err)
+		}
 	}
 
 	// 等待页面更新
-	page.MustWaitStable()
-	page.MustWait(`() => window.__INITIAL_STATE__ !== undefined`)
+	if err := page.WaitStable(3 * time.Second); err != nil {
+		return fmt.Errorf("等待页面稳定失败: %w", err)
+	}
+
+	// 等待页面数据加载
+	waitStart = time.Now()
+	for time.Since(waitStart) < 10*time.Second {
+		result, err := page.Eval(`() => window.__INITIAL_STATE__ !== undefined`)
+		if err == nil && result.Value.Bool() {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 
 	return nil
 }
