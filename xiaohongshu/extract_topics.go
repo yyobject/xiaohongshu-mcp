@@ -113,7 +113,13 @@ func (e *ExtractTopicsAction) extractTopicsProgressively(ctx context.Context, ke
 			processedCount++
 			newFeedsProcessed++
 
-			logrus.Infof("处理第 %d/%d 个卡片: ID=%s (已提取话题: %d)", processedCount, limit, feed.ID, len(topicSet))
+			logrus.Infof("处理第 %d/%d 个卡片: ID=%s, ModelType=%s (已提取话题: %d)", processedCount, limit, feed.ID, feed.ModelType, len(topicSet))
+
+			// 跳过 hot_query 类型的卡片（这不是真实笔记）
+			if feed.ModelType == "hot_query" {
+				logrus.Infof("跳过 hot_query 类型卡片 (ID=%s)", feed.ID)
+				continue
+			}
 
 			// 获取详情
 			detail, err := e.feedDetailAction.GetFeedDetail(ctx, feed.ID, feed.XsecToken, false, DefaultCommentLoadConfig())
