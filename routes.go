@@ -52,6 +52,7 @@ func setupRoutes(appServer *AppServer) *gin.Engine {
 		api.POST("/feeds/comment/reply", appServer.replyCommentHandler)
 		api.GET("/user/me", appServer.myProfileHandler)
 		api.POST("/topics/extract", appServer.extractTopicsHandler)
+		api.POST("/feeds/search-with-limit", appServer.searchFeedsWithLimitHandler)
 	}
 
 	return router

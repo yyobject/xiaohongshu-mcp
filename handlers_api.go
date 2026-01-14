@@ -317,3 +317,43 @@ func (s *AppServer) extractTopicsHandler(c *gin.Context) {
 	c.Set("account", "ai-report")
 	respondSuccess(c, result, "提取话题成功")
 }
+
+// searchFeedsWithLimitHandler 滚动搜索指定数量的文章
+func (s *AppServer) searchFeedsWithLimitHandler(c *gin.Context) {
+	var req struct {
+		Keyword string `json:"keyword" binding:"required"`
+		Limit   int    `json:"limit,omitempty"`
+		Filters struct {
+			SortBy      string `json:"sort_by,omitempty"`
+			NoteType    string `json:"note_type,omitempty"`
+			PublishTime string `json:"publish_time,omitempty"`
+			SearchScope string `json:"search_scope,omitempty"`
+			Location    string `json:"location,omitempty"`
+		} `json:"filters,omitempty"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondError(c, http.StatusBadRequest, "INVALID_REQUEST",
+			"请求参数错误", err.Error())
+		return
+	}
+
+	// 构建筛选条件
+	filters := xiaohongshu.FilterOption{
+		SortBy:      req.Filters.SortBy,
+		NoteType:    req.Filters.NoteType,
+		PublishTime: req.Filters.PublishTime,
+		SearchScope: req.Filters.SearchScope,
+		Location:    req.Filters.Location,
+	}
+
+	// 搜索文章
+	result, err := s.xiaohongshuService.SearchFeedsWithLimit(c.Request.Context(), req.Keyword, req.Limit, filters)
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "SEARCH_FEEDS_FAILED",
+			"搜索文章失败", err.Error())
+		return
+	}
+
+	c.Set("account", "ai-report")
+	respondSuccess(c, result, "搜索文章成功")
+}
