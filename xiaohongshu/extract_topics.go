@@ -64,16 +64,51 @@ func (e *ExtractTopicsAction) ExtractTopics(ctx context.Context, keyword string,
 
 	// 2. 遍历获取详情并提取话题
 	topicSet := make(map[string]bool) // 使用map去重
+	processedCount := 0
+	errorCount := 0
 
 	for i, feed := range feeds {
-		logrus.Infof("处理第 %d/%d 个卡片: ID=%s", i+1, len(feeds), feed.ID)
+		// 检查 context 是否已取消
+		select {
+		case <-ctx.Done():
+			logrus.Warnf("操作被取消或超时，已处理 %d/%d 个卡片，提取到 %d 个话题", processedCount, len(feeds), len(topicSet))
+			// 返回已经提取到的话题，而不是报错
+			topics := make([]TopicItem, 0, len(topicSet))
+			for topic := range topicSet {
+				topics = append(topics, TopicItem{Topic: topic})
+			}
+			return &TopicExtractionResult{
+				Topics: topics,
+				Total:  len(topics),
+			}, nil
+		default:
+			// 继续处理
+		}
+
+		logrus.Infof("处理第 %d/%d 个卡片: ID=%s (已提取话题数: %d)", i+1, len(feeds), feed.ID, len(topicSet))
 
 		// 获取feed详情
 		detail, err := e.feedDetailAction.GetFeedDetail(ctx, feed.ID, feed.XsecToken, false, DefaultCommentLoadConfig())
 		if err != nil {
-			logrus.Warnf("获取卡片详情失败 (ID=%s): %v，跳过", feed.ID, err)
+			errorCount++
+			logrus.Warnf("获取卡片详情失败 (ID=%s): %v，跳过 (失败 %d 次)", feed.ID, err, errorCount)
+
+			// 如果连续失败过多，可能是网络问题，提前返回已有结果
+			if errorCount >= 5 && i > 10 {
+				logrus.Warnf("连续失败次数过多，提前返回已提取的 %d 个话题", len(topicSet))
+				topics := make([]TopicItem, 0, len(topicSet))
+				for topic := range topicSet {
+					topics = append(topics, TopicItem{Topic: topic})
+				}
+				return &TopicExtractionResult{
+					Topics: topics,
+					Total:  len(topics),
+				}, nil
+			}
 			continue
 		}
+
+		processedCount++
 
 		// 提取desc中的话题
 		topics := extractTopicsFromDesc(detail.Note.Desc)
@@ -81,13 +116,29 @@ func (e *ExtractTopicsAction) ExtractTopics(ctx context.Context, keyword string,
 			topicSet[topic] = true
 		}
 
-		logrus.Infof("从卡片 %s 提取到 %d 个话题", feed.ID, len(topics))
+		logrus.Infof("✓ 从卡片 %s 提取到 %d 个话题 (总计: %d 个唯一话题)", feed.ID, len(topics), len(topicSet))
 
 		// 拟人化延迟：不是最后一个卡片时添加随机延迟
 		if i < len(feeds)-1 {
 			delay := time.Duration(1000+rand.Intn(3000)) * time.Millisecond // 1-4秒随机延迟
-			logrus.Infof("等待 %.2f 秒后继续...", delay.Seconds())
-			time.Sleep(delay)
+			logrus.Debugf("等待 %.2f 秒后继续...", delay.Seconds())
+
+			// 使用可取消的 sleep
+			select {
+			case <-time.After(delay):
+				// 正常延迟完成
+			case <-ctx.Done():
+				// 延迟期间被取消，返回已有结果
+				logrus.Warnf("延迟期间被取消，返回已提取的 %d 个话题", len(topicSet))
+				topics := make([]TopicItem, 0, len(topicSet))
+				for topic := range topicSet {
+					topics = append(topics, TopicItem{Topic: topic})
+				}
+				return &TopicExtractionResult{
+					Topics: topics,
+					Total:  len(topics),
+				}, nil
+			}
 		}
 	}
 
