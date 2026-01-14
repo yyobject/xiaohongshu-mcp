@@ -41,10 +41,10 @@ func NewExtractTopicsAction(searchWithScrollAction *SearchWithScrollAction, feed
 
 // ExtractTopics 从搜索结果中提取话题（边滚动边查看，模拟真人浏览）
 // keyword: 搜索关键词
-// limit: 限制处理的卡片数量，最大支持 30 个（页面限制）
+// limit: 限制处理的卡片数量，最大支持 21 个（页面限制）
 func (e *ExtractTopicsAction) ExtractTopics(ctx context.Context, keyword string, limit int) (*TopicExtractionResult, error) {
-	// 硬性上限：最多处理 30 个卡片
-	const maxLimit = 30
+	// 硬性上限：最多处理 21 个卡片
+	const maxLimit = 21
 	if limit > maxLimit {
 		logrus.Warnf("请求的 limit=%d 超过最大值 %d，自动调整为 %d", limit, maxLimit, maxLimit)
 		limit = maxLimit
