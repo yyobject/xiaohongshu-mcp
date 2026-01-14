@@ -28,26 +28,26 @@ type TopicExtractionResult struct {
 
 // ExtractTopicsAction 话题提取操作
 type ExtractTopicsAction struct {
-	searchAction     *SearchAction
-	feedDetailAction *FeedDetailAction
+	searchWithScrollAction *SearchWithScrollAction
+	feedDetailAction       *FeedDetailAction
 }
 
 // NewExtractTopicsAction 创建话题提取操作实例
-func NewExtractTopicsAction(searchAction *SearchAction, feedDetailAction *FeedDetailAction) *ExtractTopicsAction {
+func NewExtractTopicsAction(searchWithScrollAction *SearchWithScrollAction, feedDetailAction *FeedDetailAction) *ExtractTopicsAction {
 	return &ExtractTopicsAction{
-		searchAction:     searchAction,
-		feedDetailAction: feedDetailAction,
+		searchWithScrollAction: searchWithScrollAction,
+		feedDetailAction:       feedDetailAction,
 	}
 }
 
-// ExtractTopics 从搜索结果中提取话题
+// ExtractTopics 从搜索结果中提取话题（支持滚动获取大量卡片）
 // keyword: 搜索关键词
-// limit: 限制处理的卡片数量
+// limit: 限制处理的卡片数量，支持大数量（如100+）
 func (e *ExtractTopicsAction) ExtractTopics(ctx context.Context, keyword string, limit int) (*TopicExtractionResult, error) {
 	logrus.Infof("开始提取话题: keyword=%s, limit=%d", keyword, limit)
 
-	// 1. 搜索feeds
-	feeds, err := e.searchAction.Search(ctx, keyword)
+	// 1. 使用滚动搜索获取指定数量的feeds
+	feeds, err := e.searchWithScrollAction.SearchWithLimit(ctx, keyword, limit)
 	if err != nil {
 		return nil, fmt.Errorf("搜索失败: %w", err)
 	}
@@ -60,12 +60,7 @@ func (e *ExtractTopicsAction) ExtractTopics(ctx context.Context, keyword string,
 		}, nil
 	}
 
-	// 限制处理的数量
-	if limit > 0 && limit < len(feeds) {
-		feeds = feeds[:limit]
-	}
-
-	logrus.Infof("搜索到 %d 个卡片，准备提取话题", len(feeds))
+	logrus.Infof("获取到 %d 个卡片，准备提取话题", len(feeds))
 
 	// 2. 遍历获取详情并提取话题
 	topicSet := make(map[string]bool) // 使用map去重

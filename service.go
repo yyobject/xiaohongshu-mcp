@@ -566,12 +566,12 @@ func (s *XiaohongshuService) ExtractTopics(ctx context.Context, keyword string, 
 	page := b.NewPage()
 	defer page.Close()
 
-	// 创建搜索和详情action
-	searchAction := xiaohongshu.NewSearchAction(page)
+	// 创建滚动搜索和详情action
+	searchWithScrollAction := xiaohongshu.NewSearchWithScrollAction(page)
 	feedDetailAction := xiaohongshu.NewFeedDetailAction(page)
 
-	// 创建话题提取action
-	extractAction := xiaohongshu.NewExtractTopicsAction(searchAction, feedDetailAction)
+	// 创建话题提取action（使用滚动搜索）
+	extractAction := xiaohongshu.NewExtractTopicsAction(searchWithScrollAction, feedDetailAction)
 
 	// 提取话题
 	result, err := extractAction.ExtractTopics(ctx, keyword, limit)
