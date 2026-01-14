@@ -119,10 +119,10 @@ func (e *ExtractTopicsAction) extractTopicsProgressively(ctx context.Context, ke
 			detail, err := e.feedDetailAction.GetFeedDetail(ctx, feed.ID, feed.XsecToken, false, DefaultCommentLoadConfig())
 			if err != nil {
 				consecutiveErrors++
-				logrus.Warnf("获取卡片详情失败 (ID=%s): %v，跳过", feed.ID, err)
+				logrus.Warnf("获取卡片详情失败 (ID=%s): %v，跳过 (连续失败: %d 次)", feed.ID, err, consecutiveErrors)
 
-				// 连续失败过多，可能有问题
-				if consecutiveErrors >= 5 {
+				// 连续失败过多，可能有问题（提高阈值到15次，更宽容）
+				if consecutiveErrors >= 15 {
 					logrus.Warnf("连续失败 %d 次，提前返回已提取的 %d 个话题", consecutiveErrors, len(topicSet))
 					return e.buildResult(topicSet), nil
 				}
