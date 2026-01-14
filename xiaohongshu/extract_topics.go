@@ -2,7 +2,6 @@ package xiaohongshu
 
 import (
 	"context"
-	"fmt"
 	"math/rand"
 	"regexp"
 	"strings"
@@ -40,109 +39,160 @@ func NewExtractTopicsAction(searchWithScrollAction *SearchWithScrollAction, feed
 	}
 }
 
-// ExtractTopics 从搜索结果中提取话题（支持滚动获取大量卡片）
+// ExtractTopics 从搜索结果中提取话题（边滚动边查看，模拟真人浏览）
 // keyword: 搜索关键词
 // limit: 限制处理的卡片数量，支持大数量（如100+）
 func (e *ExtractTopicsAction) ExtractTopics(ctx context.Context, keyword string, limit int) (*TopicExtractionResult, error) {
 	logrus.Infof("开始提取话题: keyword=%s, limit=%d", keyword, limit)
 
-	// 1. 使用滚动搜索获取指定数量的feeds
-	feeds, err := e.searchWithScrollAction.SearchWithLimit(ctx, keyword, limit)
-	if err != nil {
-		return nil, fmt.Errorf("搜索失败: %w", err)
-	}
+	// 使用渐进式提取：边滚动边查看详情
+	return e.extractTopicsProgressively(ctx, keyword, limit)
+}
 
-	if len(feeds) == 0 {
-		logrus.Info("搜索结果为空")
-		return &TopicExtractionResult{
-			Topics: []TopicItem{},
-			Total:  0,
-		}, nil
-	}
-
-	logrus.Infof("获取到 %d 个卡片，准备提取话题", len(feeds))
-
-	// 2. 遍历获取详情并提取话题
-	topicSet := make(map[string]bool) // 使用map去重
+// extractTopicsProgressively 渐进式提取话题：边滚动边查看
+func (e *ExtractTopicsAction) extractTopicsProgressively(ctx context.Context, keyword string, limit int) (*TopicExtractionResult, error) {
+	page := e.searchWithScrollAction.page
+	topicSet := make(map[string]bool)
+	processedIDs := make(map[string]bool) // 记录已处理的卡片ID，避免重复
 	processedCount := 0
-	errorCount := 0
+	consecutiveErrors := 0 // 连续错误次数
 
-	for i, feed := range feeds {
-		// 检查 context 是否已取消
+	// 1. 首次搜索，获取第一批卡片
+	searchURL := makeSearchURL(keyword)
+	page.MustNavigate(searchURL)
+	page.MustWaitStable()
+	page.MustWait(`() => window.__INITIAL_STATE__ !== undefined`)
+
+	lastFeedCount := 0
+	stagnantChecks := 0
+	maxScrollAttempts := 50
+
+	for attempt := 0; attempt < maxScrollAttempts && processedCount < limit; attempt++ {
+		// 检查 context
 		select {
 		case <-ctx.Done():
-			logrus.Warnf("操作被取消或超时，已处理 %d/%d 个卡片，提取到 %d 个话题", processedCount, len(feeds), len(topicSet))
-			// 返回已经提取到的话题，而不是报错
-			topics := make([]TopicItem, 0, len(topicSet))
-			for topic := range topicSet {
-				topics = append(topics, TopicItem{Topic: topic})
-			}
-			return &TopicExtractionResult{
-				Topics: topics,
-				Total:  len(topics),
-			}, nil
+			logrus.Warnf("操作被取消，已提取 %d 个话题（处理 %d 个卡片）", len(topicSet), processedCount)
+			return e.buildResult(topicSet), nil
 		default:
-			// 继续处理
 		}
 
-		logrus.Infof("处理第 %d/%d 个卡片: ID=%s (已提取话题数: %d)", i+1, len(feeds), feed.ID, len(topicSet))
-
-		// 获取feed详情
-		detail, err := e.feedDetailAction.GetFeedDetail(ctx, feed.ID, feed.XsecToken, false, DefaultCommentLoadConfig())
+		// 2. 获取当前页面的所有卡片
+		feeds, err := extractFeedsFromPage(page)
 		if err != nil {
-			errorCount++
-			logrus.Warnf("获取卡片详情失败 (ID=%s): %v，跳过 (失败 %d 次)", feed.ID, err, errorCount)
-
-			// 如果连续失败过多，可能是网络问题，提前返回已有结果
-			if errorCount >= 5 && i > 10 {
-				logrus.Warnf("连续失败次数过多，提前返回已提取的 %d 个话题", len(topicSet))
-				topics := make([]TopicItem, 0, len(topicSet))
-				for topic := range topicSet {
-					topics = append(topics, TopicItem{Topic: topic})
-				}
-				return &TopicExtractionResult{
-					Topics: topics,
-					Total:  len(topics),
-				}, nil
-			}
+			logrus.Warnf("提取卡片列表失败: %v", err)
 			continue
 		}
 
-		processedCount++
+		currentCount := len(feeds)
+		logrus.Infof("当前页面卡片数: %d (已处理: %d/%d, 已提取话题: %d)", currentCount, processedCount, limit, len(topicSet))
 
-		// 提取desc中的话题
-		topics := extractTopicsFromDesc(detail.Note.Desc)
-		for _, topic := range topics {
-			topicSet[topic] = true
+		// 3. 处理新出现的卡片
+		newFeedsProcessed := 0
+		for _, feed := range feeds {
+			// 检查是否已达到 limit
+			if processedCount >= limit {
+				logrus.Infof("已达到处理上限 %d，停止处理", limit)
+				return e.buildResult(topicSet), nil
+			}
+
+			// 跳过已处理的卡片
+			if processedIDs[feed.ID] {
+				continue
+			}
+
+			// 检查 context
+			select {
+			case <-ctx.Done():
+				logrus.Warnf("操作被取消，返回已提取的 %d 个话题", len(topicSet))
+				return e.buildResult(topicSet), nil
+			default:
+			}
+
+			// 标记为已处理
+			processedIDs[feed.ID] = true
+			processedCount++
+			newFeedsProcessed++
+
+			logrus.Infof("处理第 %d/%d 个卡片: ID=%s (已提取话题: %d)", processedCount, limit, feed.ID, len(topicSet))
+
+			// 获取详情
+			detail, err := e.feedDetailAction.GetFeedDetail(ctx, feed.ID, feed.XsecToken, false, DefaultCommentLoadConfig())
+			if err != nil {
+				consecutiveErrors++
+				logrus.Warnf("获取卡片详情失败 (ID=%s): %v，跳过", feed.ID, err)
+
+				// 连续失败过多，可能有问题
+				if consecutiveErrors >= 5 {
+					logrus.Warnf("连续失败 %d 次，提前返回已提取的 %d 个话题", consecutiveErrors, len(topicSet))
+					return e.buildResult(topicSet), nil
+				}
+				continue
+			}
+
+			// 重置连续错误计数
+			consecutiveErrors = 0
+
+			// 提取话题
+			topics := extractTopicsFromDesc(detail.Note.Desc)
+			for _, topic := range topics {
+				topicSet[topic] = true
+			}
+
+			logrus.Infof("✓ 从卡片 %s 提取到 %d 个话题 (总计: %d 个唯一话题)", feed.ID, len(topics), len(topicSet))
+
+			// 拟人化延迟
+			if processedCount < limit {
+				delay := time.Duration(1000+rand.Intn(3000)) * time.Millisecond
+				select {
+				case <-time.After(delay):
+				case <-ctx.Done():
+					return e.buildResult(topicSet), nil
+				}
+			}
 		}
 
-		logrus.Infof("✓ 从卡片 %s 提取到 %d 个话题 (总计: %d 个唯一话题)", feed.ID, len(topics), len(topicSet))
+		// 4. 如果本次没有处理新卡片，说明需要滚动加载更多
+		if newFeedsProcessed == 0 && processedCount < limit {
+			// 检查是否停滞
+			if currentCount == lastFeedCount {
+				stagnantChecks++
+				if stagnantChecks >= 10 {
+					logrus.Info("卡片数量停滞超过10次，可能已加载完所有内容")
+					break
+				}
+			} else {
+				lastFeedCount = currentCount
+				stagnantChecks = 0
+			}
 
-		// 拟人化延迟：不是最后一个卡片时添加随机延迟
-		if i < len(feeds)-1 {
-			delay := time.Duration(1000+rand.Intn(3000)) * time.Millisecond // 1-4秒随机延迟
-			logrus.Debugf("等待 %.2f 秒后继续...", delay.Seconds())
+			// 检查是否到底
+			isAtBottom, _ := checkSearchBottom(page)
+			if isAtBottom {
+				logrus.Info("已到达页面底部")
+				break
+			}
 
-			// 使用可取消的 sleep
+			// 滚动加载更多
+			logrus.Infof("滚动加载更多卡片...")
+			if err := scrollSearchPage(page); err != nil {
+				logrus.Warnf("滚动失败: %v", err)
+			}
+
+			// 滚动后等待
+			delay := time.Duration(1000+rand.Intn(3000)) * time.Millisecond
 			select {
 			case <-time.After(delay):
-				// 正常延迟完成
 			case <-ctx.Done():
-				// 延迟期间被取消，返回已有结果
-				logrus.Warnf("延迟期间被取消，返回已提取的 %d 个话题", len(topicSet))
-				topics := make([]TopicItem, 0, len(topicSet))
-				for topic := range topicSet {
-					topics = append(topics, TopicItem{Topic: topic})
-				}
-				return &TopicExtractionResult{
-					Topics: topics,
-					Total:  len(topics),
-				}, nil
+				return e.buildResult(topicSet), nil
 			}
 		}
 	}
 
-	// 3. 转换为列表
+	return e.buildResult(topicSet), nil
+}
+
+// buildResult 构建返回结果
+func (e *ExtractTopicsAction) buildResult(topicSet map[string]bool) *TopicExtractionResult {
 	topics := make([]TopicItem, 0, len(topicSet))
 	for topic := range topicSet {
 		topics = append(topics, TopicItem{Topic: topic})
@@ -153,7 +203,7 @@ func (e *ExtractTopicsAction) ExtractTopics(ctx context.Context, keyword string,
 	return &TopicExtractionResult{
 		Topics: topics,
 		Total:  len(topics),
-	}, nil
+	}
 }
 
 // extractTopicsFromDesc 从描述文本中提取话题
