@@ -118,11 +118,20 @@ func (e *ExtractTopicsAction) extractTopicsProgressively(ctx context.Context, ke
 			// 获取详情
 			detail, err := e.feedDetailAction.GetFeedDetail(ctx, feed.ID, feed.XsecToken, false, DefaultCommentLoadConfig())
 			if err != nil {
+				// 区分"笔记不可访问"（平台限制，正常情况）和真正的错误
+				errMsg := err.Error()
+				if strings.Contains(errMsg, "笔记不可访问") {
+					// 笔记不可访问是正常情况，不计入错误次数，直接跳过
+					logrus.Infof("笔记不可访问 (ID=%s)，跳过", feed.ID)
+					continue
+				}
+
+				// 真正的错误才累积计数
 				consecutiveErrors++
 				logrus.Warnf("获取卡片详情失败 (ID=%s): %v，跳过 (连续失败: %d 次)", feed.ID, err, consecutiveErrors)
 
-				// 连续失败过多，可能有问题（提高阈值到15次，更宽容）
-				if consecutiveErrors >= 15 {
+				// 连续真实错误过多，可能系统有问题
+				if consecutiveErrors >= 10 {
 					logrus.Warnf("连续失败 %d 次，提前返回已提取的 %d 个话题", consecutiveErrors, len(topicSet))
 					return e.buildResult(topicSet), nil
 				}
