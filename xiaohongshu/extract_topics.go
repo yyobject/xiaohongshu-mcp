@@ -55,7 +55,8 @@ func (e *ExtractTopicsAction) extractTopicsProgressively(ctx context.Context, ke
 	topicSet := make(map[string]bool)
 	processedIDs := make(map[string]bool) // 记录已处理的卡片ID，避免重复
 	processedCount := 0
-	consecutiveErrors := 0 // 连续错误次数
+	consecutiveErrors := 0        // 连续获取详情错误次数
+	consecutiveExtractErrors := 0 // 连续提取列表错误次数
 
 	// 1. 首次搜索，获取第一批卡片
 	searchURL := makeSearchURL(keyword)
@@ -79,9 +80,19 @@ func (e *ExtractTopicsAction) extractTopicsProgressively(ctx context.Context, ke
 		// 2. 获取当前页面的所有卡片
 		feeds, err := extractFeedsFromPage(page)
 		if err != nil {
-			logrus.Warnf("提取卡片列表失败: %v", err)
+			consecutiveExtractErrors++
+			logrus.Warnf("提取卡片列表失败 (第 %d 次): %v", consecutiveExtractErrors, err)
+
+			// 连续提取失败超过 3 次，可能页面状态异常，提前返回
+			if consecutiveExtractErrors >= 3 {
+				logrus.Warnf("连续提取列表失败 %d 次，提前返回已提取的 %d 个话题（已处理 %d 个卡片）",
+					consecutiveExtractErrors, len(topicSet), processedCount)
+				return e.buildResult(topicSet), nil
+			}
 			continue
 		}
+		// 重置提取错误计数
+		consecutiveExtractErrors = 0
 
 		currentCount := len(feeds)
 		logrus.Infof("当前页面卡片数: %d (已处理: %d/%d, 已提取话题: %d)", currentCount, processedCount, limit, len(topicSet))

@@ -128,7 +128,8 @@ func (s *SearchWithScrollAction) scrollAndCollectFeeds(page *rod.Page, limit int
 
 // extractFeedsFromPage 从页面提取当前所有文章
 func extractFeedsFromPage(page *rod.Page) ([]Feed, error) {
-	result := page.MustEval(`() => {
+	// 使用 Eval 替代 MustEval，避免 panic
+	result, err := page.Eval(`() => {
 		if (window.__INITIAL_STATE__ &&
 		    window.__INITIAL_STATE__.search &&
 		    window.__INITIAL_STATE__.search.feeds) {
@@ -139,14 +140,18 @@ func extractFeedsFromPage(page *rod.Page) ([]Feed, error) {
 			}
 		}
 		return "";
-	}`).String()
+	}`)
+	if err != nil {
+		return nil, fmt.Errorf("执行 JS 失败: %w", err)
+	}
 
-	if result == "" {
+	resultStr := result.Value.String()
+	if resultStr == "" {
 		return nil, fmt.Errorf("无法获取文章数据")
 	}
 
 	var feeds []Feed
-	if err := json.Unmarshal([]byte(result), &feeds); err != nil {
+	if err := json.Unmarshal([]byte(resultStr), &feeds); err != nil {
 		return nil, fmt.Errorf("解析文章数据失败: %w", err)
 	}
 
